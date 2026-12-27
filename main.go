@@ -67,6 +67,13 @@ func run(ctx context.Context) error {
 	if strings.TrimSpace(command) == "" {
 		return nil
 	}
+	err = checkTrust(os.Getenv("GITHUB_EVENT_NAME"), os.Getenv("GITHUB_EVENT_PATH"), os.Getenv("INPUT_TRUST"))
+	if err != nil {
+		return err
+	}
+	if err := os.Unsetenv("INPUT_TOKEN"); err != nil {
+		return err
+	}
 	if err := ensureProvider(ctx, binary); err != nil {
 		return err
 	}

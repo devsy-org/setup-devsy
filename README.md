@@ -26,6 +26,7 @@ Leave out `run` to only install the CLI and use it in later steps:
 | `run`       |                       | Shell command to run in the dev container                     |
 | `workspace` | `.`                   | Project folder that holds the dev container configuration     |
 | `args`      |                       | Extra [`devsy ci`](https://docs.devsy.sh) flags, one per line |
+| `trust-untrusted-code` | `false`    | See [Trust](#trust)                                           |
 | `token`     | `${{ github.token }}` | Token used to read release information                        |
 
 ```yaml
@@ -43,4 +44,10 @@ A Linux runner with Docker and Go 1.22 or later, such as GitHub's `ubuntu` runne
 
 The download is checked against the SHA-256 digest GitHub records for the release file.
 
-`devsy ci` [trusts](https://docs.devsy.sh) the repository it runs on. Treat pull requests from people you don't know as you would any other workflow step that runs their code.
+## Trust
+
+A dev container configuration can run commands on the runner, and `devsy ci` [trusts](https://docs.devsy.sh) the repository it runs on. The `pull_request` event is safe to use for forks, because GitHub gives those jobs no secrets by default.
+
+`pull_request_target`, `workflow_run` and `issue_comment` jobs can hold secrets. There the action stops before `run` when the pull request comes from a fork, and on every pull request comment. Set `trust-untrusted-code: true` only after you have reviewed the code.
+
+If you only install Devsy and call `devsy workspace up` yourself, Devsy 1.36.0 and later needs `--trust` for a configuration that asks for access to the runner.
