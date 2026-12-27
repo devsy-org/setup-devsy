@@ -17,6 +17,9 @@ inputs:
   args:
     description: Extra devsy ci flags, one per line
     default: ""
+  trust-untrusted-code:
+    description: Set to true to run code from other people's repositories in pull_request_target, workflow_run or issue_comment jobs
+    default: "false"
   token:
     description: Token used to read release information from GitHub
     default: ${{ github.token }}
@@ -34,6 +37,7 @@ runs:
         INPUT_RUN: ${{ inputs.run }}
         INPUT_WORKSPACE: ${{ inputs.workspace }}
         INPUT_ARGS: ${{ inputs.args }}
+        INPUT_TRUST: ${{ inputs.trust-untrusted-code }}
         INPUT_TOKEN: ${{ inputs.token }}
         GOTOOLCHAIN: local
         GOFLAGS: ""
