@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -32,15 +37,109 @@ func TestCIArgs(t *testing.T) {
 	}
 }
 
-func TestDownloadChecksum(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("devsy"))
+func digest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func gzipped(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	w := gzip.NewWriter(&out)
+	if _, err := w.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+type installCase struct {
+	name                  string
+	raw, packed           []byte
+	rawDigest, gzipDigest string
+	want                  string
+}
+
+func installCases(t *testing.T) []installCase {
+	t.Helper()
+	good := bytes.Repeat([]byte("devsy"), 20000)
+	packed := gzipped(t, good)
+	cut := packed[:len(packed)-4]
+	junk := append(slices.Clone(packed), "junk"...)
+	other := gzipped(t, []byte("other"))
+	sum := digest(good)
+	bad := digest([]byte("bad"))
+	return []installCase{
+		{"prefers compressed", nil, packed, sum, digest(packed), "ok"},
+		{"old release", good, nil, sum, "", "ok"},
+		{"compressed without digest", good, []byte("unused"), sum, "", "ok"},
+		{"compressed digest of another kind", good, []byte("unused"), sum, "sha512:00", "ok"},
+		{"raw corrupt", []byte("bad"), nil, sum, "", "fail"},
+		{"raw missing", nil, nil, sum, "", "fail"},
+		{"compressed missing", good, nil, sum, digest(packed), "fail"},
+		{"compressed digest mismatch", good, packed, sum, bad, "fail"},
+		{"executable digest mismatch", good, other, sum, digest(other), "fail"},
+		{"not gzip", good, good, sum, digest(good), "fail"},
+		{"truncated gzip", good, cut, sum, digest(cut), "fail"},
+		{"data after gzip", good, junk, sum, digest(junk), "fail"},
+		{"no executable digest", good, packed, "", digest(packed), "fail"},
+	}
+}
+
+func TestInstall(t *testing.T) {
+	name, err := assetName(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Skip(err)
+	}
+	for _, c := range installCases(t) {
+		t.Run(c.name, func(t *testing.T) { checkInstall(t, name, c) })
+	}
+}
+
+func checkInstall(t *testing.T, name string, c installCase) {
+	t.Helper()
+	files := map[string][]byte{"/raw": c.raw, "/gz": c.packed}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if files[r.URL.Path] == nil {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(files[r.URL.Path])
 	}))
 	defer server.Close()
-	sum := "83de3db71fe9d0df8fd4c29e22e9bea64b59d1ba2f3f6a0adcb1a1e6e39b4a6e"
-	err := download(context.Background(), server.URL, filepath.Join(t.TempDir(), "devsy"), sum)
-	if err == nil {
-		t.Fatal("expected a checksum error")
+	rel := release{Tag: "v1", Assets: []asset{{name, server.URL + "/raw", c.rawDigest}}}
+	if c.packed != nil || c.gzipDigest != "" {
+		rel.Assets = append(rel.Assets, asset{name + "-compressed.gz", server.URL + "/gz", c.gzipDigest})
+	}
+	temp := t.TempDir()
+	binary, err := install(context.Background(), rel, temp)
+	if c.want == "ok" {
+		checkExecutable(t, binary, err, c.rawDigest)
+		return
+	}
+	left, globErr := filepath.Glob(filepath.Join(temp, "*"))
+	if err == nil || globErr != nil || len(left) != 0 {
+		t.Errorf("err = %v, glob err = %v, files left = %q", err, globErr, left)
+	}
+}
+
+func checkExecutable(t *testing.T, path string, installErr error, want string) {
+	t.Helper()
+	if installErr != nil {
+		t.Fatal(installErr)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest(data) != want || info.Mode()&0o100 == 0 {
+		t.Errorf("installed %s with mode %v, expected an executable matching %s", digest(data), info.Mode(), want)
 	}
 }
 

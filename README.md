@@ -42,7 +42,7 @@ Leave out `run` to only install the CLI and use it in later steps:
 
 A Linux runner with Docker and Go 1.22 or later, such as GitHub's `ubuntu` runners. macOS runners can install the CLI, but GitHub's have no Docker.
 
-The download is checked against the SHA-256 digest GitHub records for the release file.
+The action downloads the gzip-compressed CLI when the release has one with a SHA-256 digest, and the uncompressed file otherwise. The installed executable is checked against the SHA-256 digest GitHub records for the uncompressed release file, and a compressed download is checked against its own digest too. If a check or the download fails, the step fails and no executable is left behind.
 
 ## Trust
 
