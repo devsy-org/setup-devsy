@@ -1,12 +1,14 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -139,54 +142,106 @@ func findRelease(ctx context.Context, api, version, token string) (release, erro
 	return rel, err
 }
 
+func (r release) findAsset(name string) asset {
+	i := slices.IndexFunc(r.Assets, func(a asset) bool { return a.Name == name })
+	if i < 0 {
+		return asset{}
+	}
+	return r.Assets[i]
+}
+
+func (a asset) sha256Sum() string {
+	sum, ok := strings.CutPrefix(a.Digest, "sha256:")
+	if !ok {
+		return ""
+	}
+	return sum
+}
+
+type cliDownload struct {
+	url       string
+	binarySum string
+	gzipSum   string
+}
+
+func (r release) cli(name string) (cliDownload, error) {
+	raw := r.findAsset(name)
+	if raw.Name == "" {
+		return cliDownload{}, fmt.Errorf("release %s has no asset %s", r.Tag, name)
+	}
+	d := cliDownload{url: raw.URL, binarySum: raw.sha256Sum()}
+	if d.binarySum == "" {
+		return cliDownload{}, fmt.Errorf("release %s has no checksum for %s", r.Tag, name)
+	}
+	packed := r.findAsset(name + "-compressed.gz")
+	if sum := packed.sha256Sum(); sum != "" {
+		d.url, d.gzipSum = packed.URL, sum
+	}
+	return d, nil
+}
+
 func install(ctx context.Context, rel release, temp string) (string, error) {
 	name, err := assetName(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return "", err
 	}
-	for _, a := range rel.Assets {
-		if a.Name != name {
-			continue
-		}
-		want, ok := strings.CutPrefix(a.Digest, "sha256:")
-		if !ok {
-			return "", fmt.Errorf("release %s has no checksum for %s", rel.Tag, name)
-		}
-		dir, err := os.MkdirTemp(temp, "devsy-")
-		if err != nil {
-			return "", err
-		}
-		binary := filepath.Join(dir, "devsy")
-		if err := download(ctx, a.URL, binary, want); err != nil {
-			return "", err
-		}
-		fmt.Printf("Installed Devsy %s\n", rel.Tag)
-		return binary, nil
+	d, err := rel.cli(name)
+	if err != nil {
+		return "", err
 	}
-	return "", fmt.Errorf("release %s has no asset %s", rel.Tag, name)
+	dir, err := os.MkdirTemp(temp, "devsy-")
+	if err != nil {
+		return "", err
+	}
+	binary := filepath.Join(dir, "devsy")
+	if err := d.download(ctx, binary); err != nil {
+		return "", errors.Join(err, os.RemoveAll(dir))
+	}
+	fmt.Printf("Installed Devsy %s\n", rel.Tag)
+	return binary, nil
 }
 
-func download(ctx context.Context, url, path, want string) (err error) {
+func checkSum(source string, sum hash.Hash, want string) error {
+	if got := hex.EncodeToString(sum.Sum(nil)); got != want {
+		return fmt.Errorf("checksum of %s is %s, expected %s", source, got, want)
+	}
+	return nil
+}
+
+func (d cliDownload) download(ctx context.Context, path string) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	body, err := get(ctx, url, "")
+	body, err := get(ctx, d.url, "")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = body.Close() }()
+	var content io.Reader = body
+	var packed hash.Hash
+	if d.gzipSum != "" {
+		packed = sha256.New()
+		reader, err := gzip.NewReader(io.TeeReader(body, packed))
+		if err != nil {
+			return fmt.Errorf("decompress %s: %w", d.url, err)
+		}
+		defer func() { _ = reader.Close() }()
+		content = reader
+	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
-	hash := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(file, hash), body); err != nil {
-		return err
+	unpacked := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(file, unpacked), content); err != nil {
+		return fmt.Errorf("download %s: %w", d.url, err)
 	}
-	if got := hex.EncodeToString(hash.Sum(nil)); got != want {
-		return fmt.Errorf("checksum of %s is %s, expected %s", url, got, want)
+	if packed != nil {
+		if err := checkSum(d.url, packed, d.gzipSum); err != nil {
+			return err
+		}
 	}
-	return nil
+	return checkSum("the executable from "+d.url, unpacked, d.binarySum)
 }
 
 func appendLine(path, line string) (err error) {
