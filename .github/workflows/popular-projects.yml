@@ -1,0 +1,73 @@
+name: Popular projects
+
+on:
+  schedule:
+    - cron: "23 8 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/popular-projects.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: popular-projects-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  open:
+    name: ${{ matrix.repository }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repository: cli/cli
+            folder: cli
+            run: go version
+          - repository: vercel/next.js
+            folder: next.js
+            run: node --version && cargo --version
+          - repository: python/cpython
+            folder: cpython
+            run: ./python --version
+          - repository: denoland/deno
+            folder: deno
+            run: cargo --version
+          - repository: home-assistant/core
+            folder: core
+            run: hass --version
+          - repository: langchain-ai/langchain
+            folder: langchain
+            run: cd libs/langchain_v1 && uv run python -c "import langchain"
+          - repository: rails/rails
+            folder: rails
+            run: bin/rails --version
+          - repository: mastodon/mastodon
+            folder: mastodon
+            run: bin/rails --version && node --version
+          - repository: microsoft/TypeScript
+            folder: TypeScript
+            run: go version && node --version
+          - repository: quarkusio/quarkus
+            folder: quarkus
+            run: java -version && docker info
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ matrix.repository }}
+          path: ${{ matrix.folder }}
+          persist-credentials: false
+      - id: open
+        uses: devsy-org/setup-devsy@v1
+        with:
+          workspace: ${{ matrix.folder }}
+          run: ${{ matrix.run }}
+      - if: always()
+        env:
+          RESULT: ${{ steps.open.outcome }}
+          VERSION: ${{ steps.open.outputs.version }}
+          REPOSITORY: ${{ matrix.repository }}
+          DIR: ${{ matrix.folder }}
+        run: echo "$REPOSITORY at $(git -C "$DIR" rev-parse --short HEAD) with Devsy ${VERSION:-unknown} - $RESULT" >> "$GITHUB_STEP_SUMMARY"
