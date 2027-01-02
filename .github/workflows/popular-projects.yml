@@ -41,7 +41,7 @@ jobs:
             run: cd libs/langchain_v1 && uv run python -c "import langchain"
           - repository: rails/rails
             folder: rails
-            run: bin/rails --version
+            run: bundle exec rails --version
           - repository: mastodon/mastodon
             folder: mastodon
             run: bin/rails --version && node --version
@@ -64,10 +64,22 @@ jobs:
         with:
           workspace: ${{ matrix.folder }}
           run: ${{ matrix.run }}
+      - id: reference
+        if: failure() && steps.open.outcome == 'failure'
+        env:
+          DIR: ${{ matrix.folder }}
+          COMMAND: ${{ matrix.run }}
+        run: |
+          docker ps -aq | xargs -r docker rm -f -v
+          docker volume prune -af
+          git -C "$DIR" reset -q --hard && git -C "$DIR" clean -qfdx
+          npx --yes @devcontainers/cli@0.93.0 up --workspace-folder "$DIR"
+          npx --yes @devcontainers/cli@0.93.0 exec --workspace-folder "$DIR" bash -lc "$COMMAND"
       - if: always()
         env:
           RESULT: ${{ steps.open.outcome }}
           VERSION: ${{ steps.open.outputs.version }}
+          REFERENCE: ${{ steps.reference.outcome }}
           REPOSITORY: ${{ matrix.repository }}
           DIR: ${{ matrix.folder }}
-        run: echo "$REPOSITORY at $(git -C "$DIR" rev-parse --short HEAD) with Devsy ${VERSION:-unknown} - $RESULT" >> "$GITHUB_STEP_SUMMARY"
+        run: echo "$REPOSITORY at $(git -C "$DIR" rev-parse --short HEAD) with Devsy ${VERSION:-unknown} - $RESULT${REFERENCE:+, with the reference devcontainer CLI - ${REFERENCE/skipped/not needed}}" >> "$GITHUB_STEP_SUMMARY"
